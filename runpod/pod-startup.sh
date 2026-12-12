@@ -119,6 +119,9 @@ run_video() {
   COMFY_DIR="${COMFY_DIR:-/workspace/ComfyUI}"
   COMFY_REF="${COMFY_REF:-master}"
   COMFY_PORT="${COMFY_PORT:-8188}"
+  # ComfyUI refuses uploads over this size (MB). A 5-minute 720p segment at
+  # CRF 16 is ~250 MB, so the 100 MB default is far too small.
+  COMFY_MAX_UPLOAD="${COMFY_MAX_UPLOAD:-4096}"
   COMFY_LOG="${COMFY_LOG:-/workspace/comfyui.log}"
   SEEDVR_REPO="${SEEDVR_REPO:-Comfy-Org/SeedVR2}"
   SEEDVR_DIT="${SEEDVR_DIT:-seedvr2_3b_fp8_e4m3fn.safetensors}"
@@ -202,6 +205,7 @@ PY
   write_status starting "Starting ComfyUI on 127.0.0.1:${COMFY_PORT}"
   cd "$COMFY_DIR"
   python3 main.py --listen 127.0.0.1 --port "$COMFY_PORT" --disable-auto-launch \
+    --max-upload-size "$COMFY_MAX_UPLOAD" \
     >"$COMFY_LOG" 2>&1 &
   comfy_pid=$!
 
