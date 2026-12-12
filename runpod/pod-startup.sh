@@ -204,9 +204,12 @@ PY
 
   write_status starting "Starting ComfyUI on 127.0.0.1:${COMFY_PORT}"
   cd "$COMFY_DIR"
+  # Append, never truncate: a crash traceback must survive the container restart
+  # that follows it, otherwise the only evidence is a missing log.
+  printf '\n=== ComfyUI start %s ===\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$COMFY_LOG"
   python3 main.py --listen 127.0.0.1 --port "$COMFY_PORT" --disable-auto-launch \
     --max-upload-size "$COMFY_MAX_UPLOAD" \
-    >"$COMFY_LOG" 2>&1 &
+    >>"$COMFY_LOG" 2>&1 &
   comfy_pid=$!
 
   cleanup() {
