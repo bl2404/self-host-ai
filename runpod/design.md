@@ -17,10 +17,14 @@ Client (Mobile / Browser / vscode agent) -> Cloudflare tunnel -> Local Fedora Se
 - [x] script for local ssh tunnel for copilot
 - [x] integration to vscode
 - [x] upgrade qwen to 32b
-- [ ] poll until ollama responsive
-- [ ] frontend
-- [ ] integration to alabamalab compose
+- [x] poll until ollama responsive
+- [x] frontend
+- [ ] choose good model
+- [ ] ensure warmup time is low
+- [ ] ensure it works fast
+- [ ] speedup deployment time
 - [ ] no activity auto-off
+- [ ] integration to alabamalab compose
 
 
 https://chatgpt.com/c/6aca3f7b-8ef0-83eb-a099-c65d5b29bbc3
@@ -115,3 +119,105 @@ A few important omissions to plan for:
 So: **no pod callback, no pod-side poller**. Keep the controller local, let it reconcile Runpod state and tunnel state, and treat a successful Ollama health check as the definition of ready.
 ```
 
+
+# Pod profiles
+
+`api/config.json` now describes named profiles instead of a single Pod. The
+legacy top-level `pod` / `gpu_preferences` layout is still accepted (it loads as
+a profile called `default`), so existing configs keep working.
+
+| | `chat` | `video` |
+|---|---|---|
+| Pod name | `my-first-pod` | `seedvr-render` |
+| Runs | Ollama, model kept resident | ComfyUI + native SeedVR2 |
+| GPU rule | cheapest card with `min_vram > 32` | allowlist: 4090 / RTX PRO 4500 Blackwell / 5090 / L40S |
+| Tunnel | `11434 -> 11434` | `18188 -> 8188` |
+| Ready when | `/api/tags` lists a model | `/system_stats` answers |
+| Cost | ~$0.34–1.50/hr, long-lived | ~$0.34–0.79/hr, delete when done |
+| Lifetime | start/stop | create, run, **delete** |
+
+Both can run at the same time: the Pod names differ, so
+`_find_runpod_pod_by_name` resolves each independently and `_ssh_tunnels` holds
+one process per profile.
+
+Endpoints (all take `?profile=<name>`, defaulting to `default_profile`):
+
+- `POST /runpod/pods`
+- `POST /runpod/create-ssh-tunnel`, `POST /runpod/remove-ssh-tunnel`
+- `GET /runpod/profiles` — names, Pod names and tunnel ports
+- `GET /runpod/profiles/{name}/ready` — readiness **through the tunnel**
+
+`GET/DELETE /runpod/pods/{name}` and the start/stop routes stay name-addressed
+and are unchanged.
+
+## The pinned startup script
+
+`startup_script_url` is per profile. The Pod fetches it at boot and caches
+nothing, so a profile pointing at a commit SHA keeps booting that commit.
+
+- `chat` is pinned to a known-good commit.
+- `video` points at the `feat/video-pod` branch while it is being developed.
+  **Bump it to a commit SHA before merging**, or a later push silently changes
+  what every new video Pod runs.
+
+`POD_ROLE` selects the branch inside `pod-startup.sh` (`chat` | `video`);
+`chat` is the default, so an unset variable keeps the old behaviour.
+
+## Rendering a clip (v1)
+
+The Pod is provisioned, not orchestrated. No job endpoint exists yet — the
+render is driven from a terminal:
+
+```bash
+# once the video card says Ready
+ssh -p <sshPort> root@<publicIp>            # key: ~/.ssh/id_ed25519
+# from the client machine
+rsync -avP -e "ssh -p <sshPort>" ./clip.mp4 root@<publicIp>:/workspace/in/
+```
+
+ComfyUI answers on `http://127.0.0.1:18188` through the tunnel, so a workflow
+can be submitted with `curl` or the ComfyUI API instead of the browser.
+
+## Known gaps
+
+- **No network volume.** Terminating the video Pod discards `/workspace`, so the
+  ~4 GB of SeedVR2 weights are re-downloaded on every run (about 10 minutes).
+  Add a volume mounted at `/workspace` to remove that cost. It is a time
+  problem, not a correctness one: clips are capped at ~5 minutes, so a failed
+  run only means restarting one clip.
+- **No auto-terminate.** A forgotten video Pod bills until it is deleted.
+- ComfyUI is bound to `127.0.0.1` on the Pod and reached only through the SSH
+  tunnel — do not add an `8188/http` port.
+
+# Runpod API version
+
+The bridge talks to **`api.runpod.io/v2`**. The old `rest.runpod.io/v1` host is
+gone: it no longer resolves on public DNS and `api.runpod.io/v1/pods` answers
+404. Everything below assumes v2.
+
+What changed in the migration, and why the bridge keeps its own shape:
+
+| Concern | v1 | v2 | Bridge |
+|---|---|---|---|
+| List pods | `GET /pods?name=` | `GET /pods` + `?limit`/`?cursor`, filter client-side | `_list_pods` walks the cursor |
+| Pod fields | `publicIp`, `portMappings` | `ssh.direct.{host,port}` (list responses omit it) | `_normalize_pod` flattens back to the v1 names |
+| Hourly price | `costPerHr` on the Pod | not on the Pod at all | derived from the GPU catalog cache |
+| Start / stop | `POST /pods/{id}/start` | `POST /pods/{id}/action` `{"action":"start"}` | `_runpod_pod_action` |
+| Delete | `DELETE /pods/{id}` | same | — |
+| Image / disk / cloud | `imageName`, `containerDiskInGb`, `cloudType` | `image`, `disk`, `cloud` | translated by `_build_pod_request` |
+| GPU | `gpuTypeIds: [id]`, `gpuCount` | `gpu: {id, count}` | translated |
+| Start command | `dockerStartCmd: [argv]` | `entrypoint` + `cmd` | translated |
+| Create response | `201` immediately | `201` Pod, or `202` QueuedPod when capacity is short | passed through |
+
+Consequences worth knowing:
+
+- Reading a Pod costs **two** upstream calls (list, then detail) because the
+  list response does not carry the live SSH mapping. The browser polls this
+  every 5 s while a Pod is coming up.
+- `costPerHr` comes from a cache that is filled whenever the GPU catalog is
+  read — that is, when a Pod is created. After a bridge restart, the price line
+  stays hidden until the next create or a `GET /runpod/gpus/cheapest`.
+- A `202` queued pod is not a running pod; the card keeps showing "Pod
+  deploying" until the Pod appears in the list with a public mapping.
+- `ssh.direct` can be present on a stopped Pod, so the UI treats a Pod as
+  reachable only when `status == "RUNNING"`.

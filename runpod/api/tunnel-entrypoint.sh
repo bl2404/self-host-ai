@@ -5,6 +5,9 @@ set -eu
 : "${RUNPOD_SSH_PORT:=22036}"
 : "${RUNPOD_SSH_USER:=root}"
 : "${RUNPOD_SSH_KEY_FILE:=/runpod/id_ed25519}"
+: "${TUNNEL_LOCAL_PORT:=11434}"
+: "${TUNNEL_REMOTE_PORT:=11434}"
+: "${TUNNEL_BIND_ADDRESS:=0.0.0.0}"
 
 if [ ! -f "$RUNPOD_SSH_KEY_FILE" ] || [ ! -r "$RUNPOD_SSH_KEY_FILE" ]; then
   echo "SSH private key is missing or unreadable: $RUNPOD_SSH_KEY_FILE" >&2
@@ -34,7 +37,7 @@ AUTOSSH_GATETIME=0 autossh -M 0 \
   -o ServerAliveInterval=30 \
   -o ServerAliveCountMax=3 \
   -o ConnectTimeout=15 \
-  -N -L "0.0.0.0:11434:127.0.0.1:11434" \
+  -N -L "$TUNNEL_BIND_ADDRESS:$TUNNEL_LOCAL_PORT:127.0.0.1:$TUNNEL_REMOTE_PORT" \
   "$RUNPOD_SSH_USER@$RUNPOD_SSH_HOST" &
 tunnel_pid=$!
 wait "$tunnel_pid"

@@ -72,7 +72,7 @@
 
         /* ---------- shell ---------- */
         .shell {
-            max-width: 560px;
+            max-width: 1080px;
             margin: 0 auto;
             padding: 34px 24px 56px;
         }
@@ -157,7 +157,7 @@
         /* ---------- layout ---------- */
         .layout {
             display: grid;
-            grid-template-columns: minmax(0, 1fr);
+            grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
             gap: 20px;
             align-items: start;
         }
@@ -576,33 +576,75 @@
             <div class="col">
                 <section class="card">
                     <div class="card-head">
-                        <h2>Create GPU Pod</h2>
-                        <div class="status-chip" id="statusChip" data-state="idle" role="status" aria-live="polite">
+                        <h2>Chat pod</h2>
+                        <div class="status-chip" id="chatStatusChip" data-state="idle" role="status" aria-live="polite">
                             <span class="dot"></span>
-                            <span id="statusText">Idle</span>
+                            <span id="chatStatusText">Idle</span>
                         </div>
                     </div>
                     <div class="card-body">
-                        <p class="lede">Creates a Pod from the configured template and GPU preferences.</p>
+                        <p class="lede">Ollama with the configured model, reachable through an SSH tunnel.</p>
 
-                        <p class="cost" id="costLine" hidden>
+                        <p class="cost" id="chatCostLine" hidden>
                             <span>Cost</span>
-                            <strong id="costValue">&mdash;</strong>
+                            <strong id="chatCostValue">&mdash;</strong>
                         </p>
 
                         <div class="field">
                             <div class="endpoint-row">
-                                <button class="btn btn--primary" id="createBtn" type="button">
+                                <button class="btn btn--primary" id="chatCreateBtn" type="button">
                                     <span class="spinner" aria-hidden="true"></span>
-                                    <span id="createLabel">Create Pod</span>
+                                    <span id="chatCreateLabel">Create chat pod</span>
                                 </button>
-                                <a class="btn btn--primary" id="openWebuiBtn" href="http://localhost:3000"
+                                <a class="btn btn--primary" id="chatOpenBtn" href="http://localhost:3000"
                                    target="_blank" rel="noopener" hidden>Open WebUI</a>
                             </div>
                         </div>
 
-                        <div class="output-wrap" id="previewWrap" hidden>
-                            <pre class="output" id="preview" aria-live="polite"></pre>
+                        <div class="output-wrap" id="chatPreviewWrap" hidden>
+                            <pre class="output" id="chatPreview" aria-live="polite"></pre>
+                        </div>
+                    </div>
+                </section>
+            </div>
+
+            <div class="col">
+                <section class="card">
+                    <div class="card-head">
+                        <h2>Video pod</h2>
+                        <div class="status-chip" id="videoStatusChip" data-state="idle" role="status" aria-live="polite">
+                            <span class="dot"></span>
+                            <span id="videoStatusText">Idle</span>
+                        </div>
+                    </div>
+                    <div class="card-body">
+                        <p class="lede">ComfyUI with native SeedVR2. First boot downloads ~4&nbsp;GB of weights and takes a while.</p>
+
+                        <p class="cost" id="videoCostLine" hidden>
+                            <span>Cost</span>
+                            <strong id="videoCostValue">&mdash;</strong>
+                        </p>
+
+                        <div class="field">
+                            <div class="endpoint-row">
+                                <button class="btn btn--primary" id="videoCreateBtn" type="button">
+                                    <span class="spinner" aria-hidden="true"></span>
+                                    <span id="videoCreateLabel">Create video pod</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="field" id="videoConnect" hidden>
+                            <label for="videoConnectInput">Connect</label>
+                            <div class="endpoint-row">
+                                <input type="text" id="videoConnectInput" readonly value="">
+                                <button class="btn" id="videoCopyBtn" type="button">Copy</button>
+                            </div>
+                            <p class="hint" id="videoConnectHint"></p>
+                        </div>
+
+                        <div class="output-wrap" id="videoPreviewWrap" hidden>
+                            <pre class="output" id="videoPreview" aria-live="polite"></pre>
                         </div>
                     </div>
                 </section>
@@ -614,88 +656,16 @@
         (function () {
             'use strict';
 
-            var POD_NAME = 'my-first-pod';
-            var CREATE_POD_URL = '/api/runpod/pods';
-            var POD_URL = '/api/runpod/pods/' + encodeURIComponent(POD_NAME);
-            var TUNNEL_URL = '/api/runpod/create-ssh-tunnel';
-            var OLLAMA_URL = '/ollama/api/tags';
             var POLL_INTERVAL_MS = 5000;
             var REQUEST_TIMEOUT_MS = 60000;
             var TUNNEL_MAX_ATTEMPTS = 60;
+            // The video Pod downloads its weights on first boot, so readiness can
+            // take far longer than a chat Pod's model pull.
+            var READY_TIMEOUT_MINUTES = 45;
             var OPEN_WEBUI_PORT = 3000;
 
-            var els = {
-                createBtn: document.getElementById('createBtn'),
-                createLabel: document.getElementById('createLabel'),
-                openWebuiBtn: document.getElementById('openWebuiBtn'),
-                statusChip: document.getElementById('statusChip'),
-                statusText: document.getElementById('statusText'),
-                costLine: document.getElementById('costLine'),
-                costValue: document.getElementById('costValue'),
-                previewWrap: document.getElementById('previewWrap'),
-                preview: document.getElementById('preview')
-            };
-
-            var busy = false;
-            var buttonMode = 'create';
-
-            /* ---------- helpers ---------- */
-
-            function setStatus(state, label) {
-                els.statusChip.setAttribute('data-state', state);
-                els.statusText.textContent = label;
-            }
-
-            function setButton(label, isBusy) {
-                busy = isBusy;
-                els.createBtn.disabled = isBusy;
-                els.createBtn.setAttribute('aria-busy', String(isBusy));
-                els.createBtn.classList.toggle('is-busy', isBusy);
-                els.createLabel.textContent = label;
-            }
-
-            function setDestructive(isDelete) {
-                els.createBtn.classList.toggle('btn--danger', isDelete);
-                els.createBtn.classList.toggle('btn--primary', !isDelete);
-            }
-
-            function openWebuiUrl() {
-                return 'http://' + (window.location.hostname || 'localhost') + ':' + OPEN_WEBUI_PORT;
-            }
-
-            function showOpenWebui() {
-                els.openWebuiBtn.href = openWebuiUrl();
-                els.openWebuiBtn.hidden = false;
-            }
-
-            function hideOpenWebui() {
-                els.openWebuiBtn.hidden = true;
-            }
-
-            function showCost(pod) {
-                var cost = pod ? pod.costPerHr : null;
-
-                if (typeof cost === 'string') {
-                    cost = parseFloat(cost);
-                }
-                if (typeof cost !== 'number' || !isFinite(cost) || cost < 0) {
-                    return;
-                }
-
-                els.costValue.textContent = '$' + cost.toFixed(2) + ' / hr';
-                els.costLine.hidden = false;
-            }
-
-            function hideCost() {
-                els.costLine.hidden = true;
-            }
-
-            function finishReady() {
-                buttonMode = 'delete';
-                setStatus('online', 'Ready');
-                setDestructive(true);
-                setButton('Delete Pod', false);
-                showOpenWebui();
+            function byId(id) {
+                return document.getElementById(id);
             }
 
             function wait(ms) {
@@ -747,24 +717,6 @@
                 return out;
             }
 
-            function hidePreview() {
-                els.previewWrap.hidden = true;
-                els.preview.textContent = '';
-            }
-
-            function showPreview(text) {
-                var output = text;
-
-                try {
-                    output = JSON.stringify(JSON.parse(text), null, 2);
-                } catch (err) {
-                    /* not JSON — show the raw text */
-                }
-
-                els.preview.innerHTML = '<code>' + highlightJson(output) + '</code>';
-                els.previewWrap.hidden = false;
-            }
-
             // Builds an Error that carries the response body so the catch block
             // can show it in the preview panel.
             function failure(message, result) {
@@ -810,207 +762,405 @@
                     });
             }
 
-            /* ---------- state machine ---------- */
+            // One Pod card: its own state machine, endpoint URLs and DOM nodes.
+            // Chat and video are independent, so they can run at the same time.
+            function createPodCard(options) {
+                var els = {
+                    createBtn: byId(options.prefix + 'CreateBtn'),
+                    createLabel: byId(options.prefix + 'CreateLabel'),
+                    statusChip: byId(options.prefix + 'StatusChip'),
+                    statusText: byId(options.prefix + 'StatusText'),
+                    costLine: byId(options.prefix + 'CostLine'),
+                    costValue: byId(options.prefix + 'CostValue'),
+                    previewWrap: byId(options.prefix + 'PreviewWrap'),
+                    preview: byId(options.prefix + 'Preview'),
+                    openBtn: options.openBtnId ? byId(options.openBtnId) : null,
+                    connect: options.connectId ? byId(options.connectId) : null,
+                    connectInput: options.connectInputId ? byId(options.connectInputId) : null,
+                    connectHint: options.connectHintId ? byId(options.connectHintId) : null,
+                    copyBtn: options.copyBtnId ? byId(options.copyBtnId) : null
+                };
 
-            function hasPublicIp(pod) {
-                return !!pod && typeof pod.publicIp === 'string' && pod.publicIp !== '';
-            }
+                var podUrl = '/api/runpod/pods/' + encodeURIComponent(options.podName);
+                var createUrl = '/api/runpod/pods?profile=' + encodeURIComponent(options.profile);
+                var tunnelUrl = '/api/runpod/create-ssh-tunnel?profile=' + encodeURIComponent(options.profile);
+                var readyUrl = '/api/runpod/profiles/' + encodeURIComponent(options.profile) + '/ready';
 
-            // Resolves with the Pod, or null when it does not exist (404).
-            function checkPod() {
-                return request(POD_URL).then(function (result) {
-                    if (result.ok) {
-                        return result.data;
+                var busy = false;
+                var buttonMode = 'create';
+                var lastPod = null;
+
+                /* ---------- rendering ---------- */
+
+                function setStatus(state, label) {
+                    els.statusChip.setAttribute('data-state', state);
+                    els.statusText.textContent = label;
+                }
+
+                function setButton(label, isBusy) {
+                    busy = isBusy;
+                    els.createBtn.disabled = isBusy;
+                    els.createBtn.setAttribute('aria-busy', String(isBusy));
+                    els.createBtn.classList.toggle('is-busy', isBusy);
+                    els.createLabel.textContent = label;
+                }
+
+                function setDestructive(isDelete) {
+                    els.createBtn.classList.toggle('btn--danger', isDelete);
+                    els.createBtn.classList.toggle('btn--primary', !isDelete);
+                }
+
+                function showCost(pod) {
+                    var cost = pod ? pod.costPerHr : null;
+
+                    if (typeof cost === 'string') {
+                        cost = parseFloat(cost);
                     }
-                    if (result.status === 404) {
-                        return null;
+                    if (typeof cost !== 'number' || !isFinite(cost) || cost < 0) {
+                        return;
                     }
-                    throw failure('Pod lookup failed: ' + errorDetail(result), result);
-                });
-            }
 
-            // Waits for the Pod to be assigned a public IP.
-            function waitForPublicIp() {
-                return request(POD_URL).then(function (result) {
-                    var pod = result.data;
-                    if (result.ok && pod) {
-                        showCost(pod);
-                        if (hasPublicIp(pod)) {
-                            return pod;
+                    els.costValue.textContent = '$' + cost.toFixed(2) + ' / hr';
+                    els.costLine.hidden = false;
+                }
+
+                function hideCost() {
+                    els.costLine.hidden = true;
+                }
+
+                function hidePreview() {
+                    els.previewWrap.hidden = true;
+                    els.preview.textContent = '';
+                }
+
+                function showPreview(text) {
+                    var output = text;
+
+                    try {
+                        output = JSON.stringify(JSON.parse(text), null, 2);
+                    } catch (err) {
+                        /* not JSON — show the raw text */
+                    }
+
+                    els.preview.innerHTML = '<code>' + highlightJson(output) + '</code>';
+                    els.previewWrap.hidden = false;
+                }
+
+                function hideConnect() {
+                    if (els.connect) {
+                        els.connect.hidden = true;
+                    }
+                }
+
+                function showConnect(pod) {
+                    if (!els.connect || !els.connectInput) {
+                        return;
+                    }
+
+                    var ip = pod && pod.publicIp;
+                    var mappings = pod && pod.portMappings;
+                    var sshPort = mappings && mappings['22'];
+                    if (typeof ip !== 'string' || !ip || !sshPort) {
+                        return;
+                    }
+
+                    els.connectInput.value = 'ssh -p ' + sshPort + ' root@' + ip;
+                    if (els.connectHint) {
+                        els.connectHint.textContent = 'ComfyUI: http://127.0.0.1:' + options.localPort
+                            + ' · add -i <key> when the key is not your default';
+                    }
+                    els.connect.hidden = false;
+                }
+
+                function finishReady(pod) {
+                    lastPod = pod;
+                    buttonMode = 'delete';
+                    setStatus('online', 'Ready');
+                    setDestructive(true);
+                    setButton(options.deleteLabel, false);
+
+                    if (els.openBtn) {
+                        els.openBtn.href = 'http://' + (window.location.hostname || 'localhost')
+                            + ':' + OPEN_WEBUI_PORT;
+                        els.openBtn.hidden = false;
+                    }
+                    showConnect(pod);
+                }
+
+                /* ---------- state machine ---------- */
+
+                function hasPublicIp(pod) {
+                    if (!pod || typeof pod.publicIp !== 'string' || pod.publicIp === '') {
+                        return false;
+                    }
+                    // An SSH mapping can be reported for a stopped Pod, so only
+                    // treat it as reachable while the Pod is actually running.
+                    return !pod.status || pod.status === 'RUNNING';
+                }
+
+                // Resolves with the Pod, or null when it does not exist (404).
+                function checkPod() {
+                    return request(podUrl).then(function (result) {
+                        if (result.ok) {
+                            return result.data;
                         }
-                    }
-                    return wait(POLL_INTERVAL_MS).then(waitForPublicIp);
-                }, function () {
-                    return wait(POLL_INTERVAL_MS).then(waitForPublicIp);
-                });
-            }
-
-            // Opens the SSH tunnel, retrying while the Pod's SSH port mapping settles.
-            function openTunnel(attempt) {
-                attempt = attempt || 0;
-                return request(TUNNEL_URL, 'POST').then(function (result) {
-                    if (result.ok) {
-                        return result;
-                    }
-                    if (attempt >= TUNNEL_MAX_ATTEMPTS) {
-                        throw failure('SSH tunnel failed: ' + errorDetail(result), result);
-                    }
-                    return wait(POLL_INTERVAL_MS).then(function () {
-                        return openTunnel(attempt + 1);
+                        if (result.status === 404) {
+                            return null;
+                        }
+                        throw failure('Pod lookup failed: ' + errorDetail(result), result);
                     });
-                }, function (error) {
-                    if (attempt >= TUNNEL_MAX_ATTEMPTS) {
-                        throw error;
-                    }
-                    return wait(POLL_INTERVAL_MS).then(function () {
-                        return openTunnel(attempt + 1);
-                    });
-                });
-            }
-
-            // Waits until Ollama answers through the tunnel *and* has at least
-            // one model installed. `/api/tags` returns 200 with an empty list
-            // while Ollama is still pulling, so a 200 alone is not readiness.
-            function waitForOllama() {
-                return request(OLLAMA_URL).then(function (result) {
-                    var models = result.data && result.data.models;
-
-                    if (result.ok && Array.isArray(models) && models.length > 0) {
-                        return result;
-                    }
-                    return wait(POLL_INTERVAL_MS).then(waitForOllama);
-                }, function () {
-                    return wait(POLL_INTERVAL_MS).then(waitForOllama);
-                });
-            }
-
-            // Drives an existing Pod through the remaining states. The public IP
-            // is only awaited when it is not available yet.
-            function continueFlow(pod) {
-                var deployed;
-
-                if (hasPublicIp(pod)) {
-                    deployed = Promise.resolve(pod);
-                } else {
-                    setStatus('checking', 'Pod Deploying');
-                    deployed = waitForPublicIp();
                 }
 
-                return deployed
-                    .then(function () {
-                        setStatus('checking', 'LLM setup');
-                        return openTunnel(0);
-                    })
-                    .then(function () {
-                        return waitForOllama();
-                    })
-                    .then(finishReady);
-            }
-
-            // Checks for an existing Pod first. When createIfMissing is false the
-            // flow only resumes an existing Pod (used on page load).
-            function startFlow(createIfMissing) {
-                if (busy) {
-                    return;
-                }
-
-                var checked = false;
-
-                hidePreview();
-                hideOpenWebui();
-                hideCost();
-                setDestructive(false);
-                setButton('Checking Pod', true);
-                setStatus('checking', 'Checking Pod');
-
-                checkPod()
-                    .then(function (pod) {
-                        checked = true;
-                        if (pod) {
+                // Waits for the Pod to be assigned a public IP.
+                function waitForPublicIp() {
+                    return request(podUrl).then(function (result) {
+                        var pod = result.data;
+                        if (result.ok && pod) {
+                            lastPod = pod;
                             showCost(pod);
-                            return continueFlow(pod);
-                        }
-                        if (!createIfMissing) {
-                            buttonMode = 'create';
-                            setStatus('idle', 'Idle');
-                            setButton('Create Pod', false);
-                            return;
-                        }
-
-                        setStatus('checking', 'Pod Deploying');
-                        setButton('Creating Pod', true);
-                        return request(CREATE_POD_URL, 'POST').then(function (result) {
-                            if (!result.ok) {
-                                throw failure('Pod creation failed: ' + errorDetail(result), result);
+                            if (hasPublicIp(pod)) {
+                                return pod;
                             }
-                            return continueFlow(null);
-                        });
-                    })
-                    .catch(function (error) {
-                        console.error(error);
+                        }
+                        return wait(POLL_INTERVAL_MS).then(waitForPublicIp);
+                    }, function () {
+                        return wait(POLL_INTERVAL_MS).then(waitForPublicIp);
+                    });
+                }
 
-                        // A failed existence check on page load should not push the
-                        // page into the Failed state; let the user trigger it again.
-                        if (!createIfMissing && !checked) {
+                // Opens the SSH tunnel, retrying while the Pod's SSH port mapping settles.
+                function openTunnel(attempt) {
+                    attempt = attempt || 0;
+                    return request(tunnelUrl, 'POST').then(function (result) {
+                        if (result.ok) {
+                            return result;
+                        }
+                        if (attempt >= TUNNEL_MAX_ATTEMPTS) {
+                            throw failure('SSH tunnel failed: ' + errorDetail(result), result);
+                        }
+                        return wait(POLL_INTERVAL_MS).then(function () {
+                            return openTunnel(attempt + 1);
+                        });
+                    }, function (error) {
+                        if (attempt >= TUNNEL_MAX_ATTEMPTS) {
+                            throw error;
+                        }
+                        return wait(POLL_INTERVAL_MS).then(function () {
+                            return openTunnel(attempt + 1);
+                        });
+                    });
+                }
+
+                // Polls the bridge until the service answers *through* the tunnel.
+                // A RUNNING Pod is not the same as a usable service.
+                function waitForReady(startedAt) {
+                    var minutes = Math.floor((Date.now() - startedAt) / 60000);
+
+                    if (minutes >= READY_TIMEOUT_MINUTES) {
+                        return Promise.reject(failure(
+                            'Service did not become ready within ' + READY_TIMEOUT_MINUTES + ' minutes'
+                        ));
+                    }
+
+                    setStatus('checking', options.progressLabel + ' ' + minutes + 'm');
+
+                    return request(readyUrl).then(function (result) {
+                        if (result.ok && result.data && result.data.ready) {
+                            return result.data;
+                        }
+                        return wait(POLL_INTERVAL_MS).then(function () {
+                            return waitForReady(startedAt);
+                        });
+                    }, function () {
+                        return wait(POLL_INTERVAL_MS).then(function () {
+                            return waitForReady(startedAt);
+                        });
+                    });
+                }
+
+                // Drives an existing Pod through the remaining states.
+                function continueFlow(pod) {
+                    var deployed;
+
+                    if (hasPublicIp(pod)) {
+                        lastPod = pod;
+                        deployed = Promise.resolve(pod);
+                    } else {
+                        setStatus('checking', 'Pod deploying');
+                        deployed = waitForPublicIp();
+                    }
+
+                    return deployed
+                        .then(function (current) {
+                            lastPod = current;
+                            setStatus('checking', options.progressLabel);
+                            return openTunnel(0);
+                        })
+                        .then(function () {
+                            return waitForReady(Date.now());
+                        })
+                        .then(function () {
+                            finishReady(lastPod);
+                        });
+                }
+
+                // Checks for an existing Pod first. When createIfMissing is false the
+                // flow only resumes an existing Pod (used on page load).
+                function startFlow(createIfMissing) {
+                    if (busy) {
+                        return;
+                    }
+
+                    var checked = false;
+
+                    hidePreview();
+                    hideConnect();
+                    hideCost();
+                    if (els.openBtn) {
+                        els.openBtn.hidden = true;
+                    }
+                    setDestructive(false);
+                    setButton('Checking pod', true);
+                    setStatus('checking', 'Checking pod');
+
+                    checkPod()
+                        .then(function (pod) {
+                            checked = true;
+                            if (pod) {
+                                showCost(pod);
+                                return continueFlow(pod);
+                            }
+                            if (!createIfMissing) {
+                                buttonMode = 'create';
+                                setStatus('idle', 'Idle');
+                                setButton(options.createLabel, false);
+                                return;
+                            }
+
+                            setStatus('checking', 'Pod deploying');
+                            setButton('Creating pod', true);
+                            return request(createUrl, 'POST').then(function (result) {
+                                if (!result.ok) {
+                                    throw failure('Pod creation failed: ' + errorDetail(result), result);
+                                }
+                                return continueFlow(null);
+                            });
+                        })
+                        .catch(function (error) {
+                            console.error(error);
+
+                            // A failed existence check on page load should not push the
+                            // card into the Failed state; let the user trigger it again.
+                            if (!createIfMissing && !checked) {
+                                buttonMode = 'create';
+                                setStatus('idle', 'Idle');
+                                setButton(options.createLabel, false);
+                                return;
+                            }
+
+                            setStatus('offline', 'Failed');
+                            showPreview(error.preview || error.message || String(error));
+                            buttonMode = 'create';
+                            setButton(options.createLabel, false);
+                        });
+                }
+
+                function deletePod() {
+                    if (busy) {
+                        return;
+                    }
+
+                    hidePreview();
+                    hideConnect();
+                    if (els.openBtn) {
+                        els.openBtn.hidden = true;
+                    }
+                    setButton('Deleting pod', true);
+                    setStatus('checking', 'Deleting pod');
+
+                    request(podUrl, 'DELETE')
+                        .then(function (result) {
+                            if (!result.ok) {
+                                throw failure('Pod deletion failed: ' + errorDetail(result), result);
+                            }
                             buttonMode = 'create';
                             setStatus('idle', 'Idle');
-                            setButton('Create Pod', false);
+                            hideCost();
+                            setDestructive(false);
+                            setButton(options.createLabel, false);
+                        })
+                        .catch(function (error) {
+                            console.error(error);
+                            setStatus('offline', 'Failed');
+                            showPreview(error.preview || error.message || String(error));
+
+                            // Deletion failed, so the Pod still exists.
+                            buttonMode = 'delete';
+                            setDestructive(true);
+                            setButton(options.deleteLabel, false);
+                        });
+                }
+
+                /* ---------- events ---------- */
+
+                els.createBtn.addEventListener('click', function () {
+                    if (buttonMode === 'delete') {
+                        deletePod();
+                        return;
+                    }
+                    startFlow(true);
+                });
+
+                if (els.copyBtn && els.connectInput) {
+                    els.copyBtn.addEventListener('click', function () {
+                        var text = els.connectInput.value;
+                        if (!text) {
                             return;
                         }
 
-                        setStatus('offline', 'Failed');
-                        showPreview(error.preview || error.message || String(error));
-                        buttonMode = 'create';
-                        setButton('Create Pod', false);
-                    });
-            }
-
-            function deletePod() {
-                if (busy) {
-                    return;
-                }
-
-                hidePreview();
-                hideOpenWebui();
-                setButton('Deleting Pod', true);
-                setStatus('checking', 'Deleting Pod');
-
-                request(POD_URL, 'DELETE')
-                    .then(function (result) {
-                        if (!result.ok) {
-                            throw failure('Pod deletion failed: ' + errorDetail(result), result);
+                        function flash() {
+                            els.copyBtn.textContent = 'Copied';
+                            setTimeout(function () { els.copyBtn.textContent = 'Copy'; }, 1500);
                         }
-                        buttonMode = 'create';
-                        setStatus('idle', 'Idle');
-                        hideCost();
-                        setDestructive(false);
-                        setButton('Create Pod', false);
-                    })
-                    .catch(function (error) {
-                        console.error(error);
-                        setStatus('offline', 'Failed');
-                        showPreview(error.preview || error.message || String(error));
 
-                        // Deletion failed, so the Pod still exists.
-                        buttonMode = 'delete';
-                        setDestructive(true);
-                        setButton('Delete Pod', false);
+                        if (navigator.clipboard && navigator.clipboard.writeText) {
+                            navigator.clipboard.writeText(text).then(flash, function () {
+                                els.connectInput.select();
+                            });
+                            return;
+                        }
+                        els.connectInput.select();
                     });
+                }
+
+                startFlow(false);
             }
 
-            /* ---------- events ---------- */
+            /* ---------- cards ---------- */
 
-            els.createBtn.addEventListener('click', function () {
-                if (buttonMode === 'delete') {
-                    deletePod();
-                    return;
-                }
-                startFlow(true);
+            createPodCard({
+                profile: 'chat',
+                podName: 'my-first-pod',
+                prefix: 'chat',
+                createLabel: 'Create chat pod',
+                deleteLabel: 'Delete chat pod',
+                progressLabel: 'LLM setup',
+                openBtnId: 'chatOpenBtn'
             });
 
-            /* ---------- init ---------- */
-
-            startFlow(false);
+            createPodCard({
+                profile: 'video',
+                podName: 'seedvr-render',
+                prefix: 'video',
+                createLabel: 'Create video pod',
+                deleteLabel: 'Delete video pod',
+                progressLabel: 'Provisioning',
+                connectId: 'videoConnect',
+                connectInputId: 'videoConnectInput',
+                connectHintId: 'videoConnectHint',
+                copyBtnId: 'videoCopyBtn',
+                localPort: 18188
+            });
         })();
     </script>
 </body>
