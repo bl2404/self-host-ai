@@ -126,6 +126,9 @@ run_video() {
   SEEDVR_REPO="${SEEDVR_REPO:-Comfy-Org/SeedVR2}"
   SEEDVR_DIT="${SEEDVR_DIT:-seedvr2_3b_fp8_e4m3fn.safetensors}"
   SEEDVR_VAE="${SEEDVR_VAE:-seedvr2_ema_vae_fp16.safetensors}"
+  # Extra diffusion models to download alongside SEEDVR_DIT, space separated,
+  # so one Pod can serve both the 7B and 3B checkpoints for an A/B.
+  SEEDVR_EXTRA="${SEEDVR_EXTRA:-}"
   STATUS_FILE="${STATUS_FILE:-/workspace/pod-status.json}"
 
   write_status() {
@@ -188,17 +191,14 @@ PY
 
   if [[ ! -f "$COMFY_DIR/models/diffusion_models/$SEEDVR_DIT" ]] \
     || [[ ! -f "$COMFY_DIR/models/vae/$SEEDVR_VAE" ]]; then
-    write_status weights "Downloading SeedVR2 weights (~4 GB, first boot only)"
-    python3 - "$SEEDVR_REPO" "$COMFY_DIR/models" "$SEEDVR_DIT" "$SEEDVR_VAE" <<'PY'
+    write_status weights "Downloading SeedVR2 weights (first boot only)"
+    python3 - "$SEEDVR_REPO" "$COMFY_DIR/models" "$SEEDVR_VAE" "$SEEDVR_DIT" $SEEDVR_EXTRA <<'PY'
 import sys
 from huggingface_hub import snapshot_download
 
-repo_id, local_dir, dit, vae = sys.argv[1:5]
-snapshot_download(
-    repo_id=repo_id,
-    local_dir=local_dir,
-    allow_patterns=[f"diffusion_models/{dit}", f"vae/{vae}"],
-)
+repo_id, local_dir, vae, *dits = sys.argv[1:]
+patterns = [f"vae/{vae}"] + [f"diffusion_models/{d}" for d in dits]
+snapshot_download(repo_id=repo_id, local_dir=local_dir, allow_patterns=patterns)
 PY
   fi
 

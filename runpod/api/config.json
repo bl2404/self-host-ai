@@ -52,7 +52,8 @@
                     "COMFY_DIR": "/workspace/ComfyUI",
                     "COMFY_REF": "master",
                     "COMFY_PORT": "8188",
-                    "SEEDVR_DIT": "seedvr2_3b_fp8_e4m3fn.safetensors",
+                    "SEEDVR_DIT": "seedvr2_7b_fp8_e4m3fn.safetensors",
+                    "SEEDVR_EXTRA": "seedvr2_3b_fp8_e4m3fn.safetensors",
                     "SEEDVR_VAE": "seedvr2_ema_vae_fp16.safetensors"
                 },
                 "ports": [
