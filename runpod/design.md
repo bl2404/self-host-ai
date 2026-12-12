@@ -244,3 +244,22 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/js
   -d '{"command":["python3","-c","import torch;print(torch.cuda.is_available(),torch.cuda.get_device_name(0) if torch.cuda.is_available() else None)"],"timeoutSeconds":20}' \
   "https://api.runpod.io/v2/pods/$POD_ID/exec"
 ```
+
+## Tunnels must be verified, not remembered
+
+`autossh` reconnects to the address it was started with; it cannot discover a new
+Pod mapping. A Pod that is recreated out of band therefore leaves a helper that
+stays alive forever while forwarding nothing — and "process is running" was the
+old definition of a healthy tunnel.
+
+Both ends now check for an actual forward:
+
+- `POST /runpod/create-ssh-tunnel` probes the local port. A helper that is alive
+  but not listening is torn down and reconnected with the current Pod details.
+- `GET /runpod/profiles/{p}/ready` reports `SSH tunnel is not connected` when the
+  port is dead, even if the helper process is still running.
+- The page re-posts the tunnel while it waits: when readiness says the tunnel is
+  gone, and every sixth poll regardless.
+
+`127.0.0.1:18188` is published by `compose.yml`, so ComfyUI is reachable from the
+host through the tunnel, not only from inside the API container.

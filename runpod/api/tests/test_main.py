@@ -2,7 +2,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -188,10 +188,11 @@ class HelloTest(unittest.TestCase):
         )
         process.terminate.assert_called_once()
 
+    @patch("main.socket.create_connection")
     @patch("main.subprocess.Popen")
     @patch("main._load_app_config")
     def test_create_ssh_tunnel_is_idempotent_while_helper_is_running(
-        self, load_config: Mock, popen: Mock
+        self, load_config: Mock, popen: Mock, connect: Mock
     ) -> None:
         process = Mock(pid=123, poll=Mock(return_value=None))
         load_config.return_value = profile()
@@ -424,6 +425,67 @@ class HelloTest(unittest.TestCase):
             },
         )
 
+    @patch("main.socket.create_connection")
+    @patch("main.subprocess.Popen")
+    @patch("main._find_runpod_pod_by_name")
+    @patch("main._load_app_config")
+    def test_create_ssh_tunnel_restarts_a_stale_forward(
+        self, load_config: Mock, find_pod: Mock, popen: Mock, connect: Mock
+    ) -> None:
+        stale = Mock(pid=1, poll=Mock(return_value=None))
+        fresh = Mock(pid=2, poll=Mock(return_value=None))
+        popen.return_value = fresh
+        load_config.return_value = profile()
+        find_pod.return_value = {
+            "id": "pod-id",
+            "name": "configured-pod",
+            "publicIp": "193.183.22.62",
+            "portMappings": {"22": 1167},
+        }
+        # First probe is the health check (nothing listening), then the forward.
+        connect.side_effect = [OSError("refused"), MagicMock()]
+
+        with TemporaryDirectory() as temp_dir:
+            key_file = Path(temp_dir) / "id_ed25519"
+            key_file.write_text("private-key", encoding="utf-8")
+            with (
+                patch.dict("main._ssh_tunnels", {"default": stale}),
+                patch.dict("main.os.environ", {"RUNPOD_SSH_KEY_FILE": str(key_file)}),
+            ):
+                response = self.client.post("/runpod/create-ssh-tunnel")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["pid"], 2)
+        stale.terminate.assert_called_once()
+        popen.assert_called_once()
+
+    @patch("main.socket.create_connection", side_effect=OSError("refused"))
+    @patch("main._load_app_config")
+    def test_readiness_reports_not_ready_when_the_forward_is_dead(
+        self, load_config: Mock, connect: Mock
+    ) -> None:
+        load_config.return_value = PodProfile(
+            name="video",
+            pod_config={"name": "video-pod"},
+            gpu_preferences={},
+            startup_script_url=STARTUP_SCRIPT_URL,
+            readiness_url="http://127.0.0.1:18188/system_stats",
+        )
+
+        alive = Mock(pid=1, poll=Mock(return_value=None))
+        with patch.dict("main._ssh_tunnels", {"video": alive}):
+            response = self.client.get("/runpod/profiles/video/ready")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "profile": "video",
+                "ready": False,
+                "detail": "SSH tunnel is not connected",
+            },
+        )
+
     @patch("main._load_app_config")
     def test_readiness_reports_not_ready_without_a_tunnel(
         self, load_config: Mock
@@ -450,10 +512,11 @@ class HelloTest(unittest.TestCase):
         )
         load_config.assert_called_once_with("video")
 
+    @patch("main.socket.create_connection")
     @patch("main.httpx.get")
     @patch("main._load_app_config")
     def test_readiness_reports_ready_when_the_service_answers(
-        self, load_config: Mock, get: Mock
+        self, load_config: Mock, get: Mock, connect: Mock
     ) -> None:
         load_config.return_value = PodProfile(
             name="video",
@@ -475,10 +538,11 @@ class HelloTest(unittest.TestCase):
         )
         get.assert_called_once_with("http://127.0.0.1:18188/system_stats", timeout=5.0)
 
+    @patch("main.socket.create_connection")
     @patch("main.httpx.get")
     @patch("main._load_app_config")
     def test_readiness_waits_for_the_list_key_to_fill(
-        self, load_config: Mock, get: Mock
+        self, load_config: Mock, get: Mock, connect: Mock
     ) -> None:
         load_config.return_value = PodProfile(
             name="chat",

@@ -37,6 +37,15 @@ DEFAULT_LOCAL_PORT = 11434
 DEFAULT_REMOTE_PORT = 11434
 
 
+def _local_port_is_open(port: int) -> bool:
+    """True when something is actually accepting connections on the port."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
 @dataclass(frozen=True)
 class PodProfile:
     """One named Pod definition: what to create it from and how to reach it."""
@@ -491,10 +500,15 @@ def create_ssh_tunnel(profile: str | None = Query(default=None)) -> Response:
 
     running = _ssh_tunnels.get(profile_name)
     if running is not None and running.poll() is None:
-        return JSONResponse(
-            status_code=200,
-            content={"status": "already_running", "pid": running.pid},
-        )
+        if _local_port_is_open(config.tunnel_local_port):
+            return JSONResponse(
+                status_code=200,
+                content={"status": "already_running", "pid": running.pid},
+            )
+        # The helper is alive but forwarding nothing: autossh keeps retrying the
+        # address it was started with, so a recreated Pod leaves a dead forward
+        # that never recovers on its own. Tear it down and reconnect.
+        _remove_ssh_tunnel(profile_name)
 
     pod_name = config.pod_config.get("name")
     if not isinstance(pod_name, str) or not pod_name:
@@ -644,7 +658,11 @@ def get_profile_readiness(profile_name: str) -> Response:
         )
 
     process = _ssh_tunnels.get(config.name)
-    if process is None or process.poll() is not None:
+    if (
+        process is None
+        or process.poll() is not None
+        or not _local_port_is_open(config.tunnel_local_port)
+    ):
         return JSONResponse(
             content={
                 "profile": config.name,

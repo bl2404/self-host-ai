@@ -953,7 +953,8 @@
 
                 // Polls the bridge until the service answers *through* the tunnel.
                 // A RUNNING Pod is not the same as a usable service.
-                function waitForReady(startedAt) {
+                function waitForReady(startedAt, attempt) {
+                    attempt = attempt || 0;
                     var minutes = Math.floor((Date.now() - startedAt) / 60000);
 
                     if (minutes >= READY_TIMEOUT_MINUTES) {
@@ -968,12 +969,30 @@
                         if (result.ok && result.data && result.data.ready) {
                             return result.data;
                         }
+
+                        // The forward dies when the Pod is recreated underneath it,
+                        // and autossh keeps retrying the old address. Re-post the
+                        // tunnel when the bridge says it is gone, and periodically
+                        // regardless.
+                        var detail = (result.data && typeof result.data.detail === 'string')
+                            ? result.data.detail
+                            : '';
+                        var reopen = /tunnel/i.test(detail) || attempt % 6 === 5;
+
                         return wait(POLL_INTERVAL_MS).then(function () {
-                            return waitForReady(startedAt);
+                            if (!reopen) {
+                                return waitForReady(startedAt, attempt + 1);
+                            }
+                            setStatus('checking', 'Reconnecting tunnel');
+                            return openTunnel(0).then(function () {
+                                return waitForReady(startedAt, attempt + 1);
+                            }, function () {
+                                return waitForReady(startedAt, attempt + 1);
+                            });
                         });
                     }, function () {
                         return wait(POLL_INTERVAL_MS).then(function () {
-                            return waitForReady(startedAt);
+                            return waitForReady(startedAt, attempt + 1);
                         });
                     });
                 }
@@ -997,7 +1016,7 @@
                             return openTunnel(0);
                         })
                         .then(function () {
-                            return waitForReady(Date.now());
+                            return waitForReady(Date.now(), 0);
                         })
                         .then(function () {
                             finishReady(lastPod);
