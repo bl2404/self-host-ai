@@ -130,6 +130,39 @@ run_video() {
       "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$STATUS_FILE"
   }
 
+  # Fail fast when CUDA cannot initialise. A broken /dev/nvidia-uvm still lets
+  # nvidia-smi answer while every CUDA call returns 999; without this check the
+  # Pod spends ~15 minutes cloning and downloading before ComfyUI dies on
+  # import, which looks like a hang rather than a bad host.
+  gpu_check="$(python3 - <<'PY' 2>&1 || true
+try:
+    import torch
+
+    if torch.cuda.is_available():
+        print("ok", torch.cuda.get_device_name(0))
+    else:
+        print("unavailable cuda_runtime=", torch.version.cuda)
+except Exception as exc:  # noqa: BLE001
+    print("error", repr(exc))
+PY
+)"
+
+  case "$gpu_check" in
+    ok*) ;;
+    *)
+      write_status gpu-unavailable "CUDA cannot initialise: $gpu_check"
+      printf 'FATAL: CUDA is not usable in this container (%s).\n' "$gpu_check" >&2
+      if command -v nvidia-smi >/dev/null 2>&1; then
+        printf 'nvidia-smi still answers, so the GPU is attached but the\n' >&2
+        printf 'driver device nodes are wrong:\n' >&2
+        nvidia-smi --query-gpu=name,driver_version --format=csv,noheader >&2 || true
+      fi
+      printf 'This is a host fault. Recreate the Pod to land on another machine.\n' >&2
+      exit 1
+      ;;
+  esac
+  printf 'GPU ready: %s\n' "$gpu_check"
+
   if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
@@ -188,14 +221,18 @@ PY
       break
     fi
     if ! kill -0 "$comfy_pid" 2>/dev/null; then
-      printf 'ComfyUI exited before becoming ready; see %s.\n' "$COMFY_LOG" >&2
+      printf 'ComfyUI exited before becoming ready. Last lines of %s:\n' "$COMFY_LOG" >&2
+      tail -n 40 "$COMFY_LOG" >&2 || true
+      write_status failed "ComfyUI exited during start-up; see $COMFY_LOG"
       exit 1
     fi
     sleep 5
   done
 
   if [[ "$ready" != true ]]; then
-    printf 'ComfyUI did not become ready within 15 minutes; see %s.\n' "$COMFY_LOG" >&2
+    printf 'ComfyUI did not become ready within 15 minutes. Last lines of %s:\n' "$COMFY_LOG" >&2
+    tail -n 40 "$COMFY_LOG" >&2 || true
+    write_status failed "ComfyUI did not become ready; see $COMFY_LOG"
     exit 1
   fi
 

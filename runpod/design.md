@@ -221,3 +221,26 @@ Consequences worth knowing:
   deploying" until the Pod appears in the list with a public mapping.
 - `ssh.direct` can be present on a stopped Pod, so the UI treats a Pod as
   reachable only when `status == "RUNNING"`.
+
+## GPU hosts: verify CUDA before trusting a Pod
+
+Two RTX 4090 community machines were found with a broken `/dev/nvidia-uvm`:
+`cuInit(0)` returned `999` and opening `/dev/nvidia-uvm` gave `EIO`, while
+`nvidia-smi` answered normally. `torch.cuda.is_available()` was `False`. The
+image is not at fault — the same image reports `True` on an L40S — so this is a
+host fault, and no start command can work around it.
+
+`pod-startup.sh` now preflights CUDA and exits within seconds with the reason in
+the Pod log instead of spending ~15 minutes cloning and downloading first. A Pod
+that logs `FATAL: CUDA is not usable` must be **terminated and recreated**; it
+will not recover on restart.
+
+The video profile is pinned to `NVIDIA L40S` until each other GPU class is
+verified. To verify one, create a probe Pod and ask it directly:
+
+```bash
+# create with entrypoint ["sleep"], cmd ["infinity"] (see the API notes above)
+curl -s -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"command":["python3","-c","import torch;print(torch.cuda.is_available(),torch.cuda.get_device_name(0) if torch.cuda.is_available() else None)"],"timeoutSeconds":20}' \
+  "https://api.runpod.io/v2/pods/$POD_ID/exec"
+```
